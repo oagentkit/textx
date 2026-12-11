@@ -8,7 +8,7 @@ import "testing"
 // TestLangcapDerivedFromFamilies 可由族派生的能力面必须等于族并集（真单源：
 // 改族即改面，不两处手抄）。
 func TestLangcapDerivedFromFamilies(t *testing.T) {
-	wantScan := concatExts(ShellExts, SQLExts, PyExts, JSTSExts, RustExts, JVMExts, CExts)
+	wantScan := concatExts(ShellExts, SQLExts, PyExts, JSTSExts, VueExts, YAMLExts, HelmExts, RustExts, JVMExts, CExts)
 	assertSameSet(t, "ScanExts", ScanExts, wantScan)
 
 	wantFuncDiff := concatExts(ShellExts, PyExts, RustExts, JSTSExts)
@@ -39,6 +39,44 @@ func TestPolySymbolExtsMatchesExecution(t *testing.T) {
 		if !seen[k] {
 			t.Fatalf("执行面 polyExts 的 %q 未在 PolySymbolExts 声明", k)
 		}
+	}
+}
+
+// TestLangcapVueYamlHelmFaces 语言×能力矩阵的新面（textx#134）：
+// Vue SFC 与 YAML·Helm 进词法扫描面，但**不进函数级 diff 面**，
+// 且 Helm 命名模板（.tpl）**不进语义分块面**——
+// 命名模板语义与 YAML 不同（插值 + define/include 命名空间）。
+//
+// 为何要单独用例钉住：“收录到 ScanExts”本身容易被以为
+// “无关的扩面”而遗漏，而本例钉住的是**面之间的差异**：
+// 扫描面 ⊂ 函数级 diff 面 ⊆ 语义分块面。
+func TestLangcapVueYamlHelmFaces(t *testing.T) {
+	// 进扫描面：三个新扩展名都在集内。
+	for _, e := range []string{".vue", ".yaml", ".yml", ".tpl"} {
+		if !HasExt(ScanExts, e) {
+			t.Fatalf("ScanExts 应含 %q（收录 Vue SFC / YAML / Helm 命名模板）", e)
+		}
+	}
+	// 不进函数级 diff 面：SFC 单文件多个脚本块、YAML/Helm 无函数体，
+	// 强行入面会让函数级 diff 的解析器去解一个不存在的结构。
+	for _, e := range []string{".vue", ".yaml", ".yml", ".tpl"} {
+		if HasExt(FuncDiffExts, e) {
+			t.Fatalf("FuncDiffExts 不应含 %q（无函数体面）", e)
+		}
+	}
+	// Helm 命名模板不进语义分块面：插值 + define/include 命名空间与 YAML 语义不同。
+	if HasExt(ChunkExts, ".tpl") {
+		t.Fatal("ChunkExts 不应含 .tpl（Helm 命名模板语义与 YAML 不同）")
+	}
+	// 既有语义分块面不变：.vue / .yaml / .yml 原本就在 ChunkExts 内。
+	for _, e := range []string{".vue", ".yaml", ".yml"} {
+		if !HasExt(ChunkExts, e) {
+			t.Fatalf("ChunkExts 应保留 %q（既有分块面不应被本次变更改动）", e)
+		}
+	}
+	// 展示名：.tpl 必须有登记名（否则描述面会静默透出扩展名本身。
+	if got := LangsOf([]string{".tpl"}); len(got) != 1 || got[0] != "Helm" {
+		t.Fatalf("LangsOf(.tpl)=%v, want [Helm]", got)
 	}
 }
 

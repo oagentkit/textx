@@ -21,18 +21,34 @@ var (
 	ShellExts = []string{".sh", ".bash"}
 	PyExts    = []string{".py", ".pyw"}
 	JSTSExts  = []string{".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx"}
-	RustExts  = []string{".rs"}
-	JVMExts   = []string{".java", ".kt"}
-	CExts     = []string{".c", ".h", ".cpp", ".hpp", ".cc", ".cxx"}
-	SQLExts   = []string{".sql"}
+	// VueExts Vue SFC（textx#134）：单文件组件——<script>/<script setup>
+	// 块内 import 是文件级边的主来源，消费方（宿主）剥离脚本块后走 JS 解析器，
+	// 模板/样式不参与。
+	VueExts = []string{".vue"}
+	// YAMLExts YAML（textx#134）：kustomize 的 resources/patches/bases 列表项与
+	// patches[].path 显式引用是这类仓唯一的真实耦合边（文件装载 srcs）。
+	YAMLExts = []string{".yaml", ".yml"}
+	// HelmExts Helm 命名模板（textx#134）：&define "name& / &include "name&
+	// 的名字引用是 Helm 仓的真实耦合边。**只进扫描面**——Helm 命名模板语义与
+	// YAML 不同（模板插值 + define/include 名字空间），不进语义分块面。
+	HelmExts = []string{".tpl"}
+	RustExts = []string{".rs"}
+	JVMExts  = []string{".java", ".kt"}
+	CExts    = []string{".c", ".h", ".cpp", ".hpp", ".cc", ".cxx"}
+	SQLExts  = []string{".sql"}
 )
 
 // 词法扫描能力面（能力×语言矩阵的程序面）。
 var (
 	// ScanExts 词法图层扫描参与面：shell source/fn 调用、py·js·ts import、
-	// rust mod/use、jvm import、c-family include、SQL 表血缘；Go 走
-	// go.mod import 闭包与 AST（不在此列）。
-	ScanExts = concatExts(ShellExts, SQLExts, PyExts, JSTSExts, RustExts, JVMExts, CExts)
+	// rust mod/use、jvm import、c-family include、SQL 表血缘、
+	// vue SFC 脚本块、yaml·helm 配置与命名模板引用（textx#134）；
+	// Go 走 go.mod import 闭包与 AST（不在此列）。
+	//
+	// 注：扫描面是**能力声明**（哪些语言的文件参与词法图层）——
+	// 解析器（SFC 脚本块剥离、Helm define/include、kustomize srcs）
+	// 在**消费方**。本文件只管覆盖面与口径。
+	ScanExts = concatExts(ShellExts, SQLExts, PyExts, JSTSExts, VueExts, YAMLExts, HelmExts, RustExts, JVMExts, CExts)
 
 	// FuncDiffExts 词法函数级 diff 参与面：shell fn / py def / rust fn /
 	// js·ts 函数与类方法。Go 走 go/parser AST 版（funcdiff.go），不在此列。
@@ -69,7 +85,7 @@ var extLang = map[string]string{
 	".java": "Java", ".kt": "Kotlin",
 	".c": "C/C++", ".h": "C/C++", ".cpp": "C/C++", ".hpp": "C/C++", ".cc": "C/C++", ".cxx": "C/C++",
 	".rb": "Ruby", ".php": "PHP", ".cs": "C#", ".swift": "Swift", ".scala": "Scala",
-	".vue": "Vue", ".proto": "protobuf",
+	".vue": "Vue", ".tpl": "Helm", ".proto": "protobuf",
 	".md": "Markdown", ".yaml": "YAML", ".yml": "YAML", ".toml": "TOML",
 }
 

@@ -2,6 +2,41 @@
 
 > 本文件由 `matrix-tools/scripts/gen_changelogs.py` 从 git 历史生成，按 tag 切段、取每段内的 conventional commit 渲染。
 
+## [v0.16.0] — 2026-12-12
+
+### 新增(codeintel)：语言×能力矩阵收录 Vue SFC 与 YAML/Helm 图层（#134）
+
+langcap 是「哪个能力覆盖哪些语言」的**声明面**（解析器留在消费方）。本 PR 把
+issue 诉求的三个扩展名收录进词法扫描面，口径回归单源。
+## 改动
+- codeintel/langcap.go：
+  - 新增三个语言族：VueExts{.vue} / YAMLExts{.yaml,.yml} / HelmExts{.tpl}；
+  - ScanExts 并入这三个族（词法图层扫描参与面）；
+  - extLang 登记 ".tpl" → "Helm"（否则工具描述口径会静默透出扩展名本身）。
+- codeintel/langcap_test.go：
+  - wantScan 随族并集更新（真单源：改族即改面）；
+  - 新增 TestLangcapVueYamlHelmFaces——钉住**面之间的差异**（见下）。
+## 为什么 .tpl 只进扫描面、不进分块面
+Helm 命名模板语义与 YAML 不同（模板插值 + define/include 名字空间）⇒ 进语义
+分块面会把「名字引用」当「结构引用」切块。issue 明确建议只进扫描面。
+## 为什么 .vue / .yaml / .yml 不进函数级 diff 面
+SFC 单文件多个脚本块、YAML/Helm 无函数体 ⇒ 强行进 FuncDiffExts 会让函数级
+diff 的解析器去解一个不存在的结构。
+## 判据（用例 + 变异自证）
+新增用例 TestLangcapVueYamlHelmFaces 钉住四条：三个新扩展名在 ScanExts 内；
+都不在 FuncDiffExts 内；.tpl 不在 ChunkExts 内而 .vue/.yaml/.yml 仍在（既有
+分块面不被本次改动动过）；.tpl 展示名为 "Helm"。
+变异自证（两次都按预期转红）：
+- 从 ScanExts 摘掉新族 ⇒ 「ScanExts 应含 ".vue"」红；
+- 把 .tpl 泄进 ChunkExts ⇒ 「ChunkExts 不应含 .tpl」红。
+## 门禁（本地实跑）
+GOWORK=off go build ./... ✅
+GOWORK=off go vet ./... ✅
+GOWORK=off go test -race -count=1 ./... ✅ 9 个包全绿
+嵌套模块 gotyped：go test ./... ✅
+gofmt -l . ✅ 空
+Refs oagentkit/textx#134
+
 ## [v0.15.0] — 2026-12-11
 
 ### 新增(offload)：占位文本产出点补写入侧自检 + RenderValid 双出口

@@ -5,9 +5,11 @@
 // 删导出符号都算 breaking，判定规则与变更流程见 docs/api-compat.md，
 // 逐包理由见 api-lifecycle.yaml。
 //
-// read_spill 工具取回（engine/tools）/控制台取回面（biz/handler）/写侧清理共用同一套
-// 文件名净化、会话隔离与分页语义——LLM 面与控制台面各写一份必漂移（会话隔离三重守卫
-// 的判据只应存在一处）。纯 stdlib 叶子层（kbgroup 先例）。
+// read_spill 工具取回（engine/tools）/控制台取回面（biz/handler）/写侧落盘与清理
+// 共用同一套文件名净化、会话隔离与分页语义——LLM 面与控制台面各写一份必漂移
+// （会话隔离三重守卫的判据只应存在一处）。写侧建文件由 Save 承担（textx#132：
+// 此前「写侧落盘」不在单源内，宿主须在包外重写目录拼装与文件名净化）。
+// 纯 stdlib 叶子层（kbgroup 先例）。
 //
 // 提示文案契约单源：截断提示文本由 TruncHint 生成、ParseHint 解析——前端
 // web/src/utils/timeline/mappers.ts spillHintOf 按同一契约解析（双侧钉档：文案变更
@@ -16,6 +18,7 @@ package spill
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -93,14 +96,31 @@ func sanitizeName(name string) (string, error) {
 	return name, nil
 }
 
-// sessionDir 会话目录拼装+前缀守卫（三重守卫之三）：净化后理论出不去，仍显式
+// ValidateName 校验存档文件名（裸文件名判据，与读侧定位符净化**同一份**）。
+//
+// 判据委托 sanitizeName（pathx.IsSafeFileName）：不合法的名字返回 ErrBadName，
+// 合法返回 nil。首尾空白按读侧同一口径裁剪（读侧裁剪后用裁剪后的名字落盘）。
+//
+// 导出理由（textx#132）：写侧宿主要在自己拼路径之前先判名字合不合法时，
+// 不必在包外重写一份「只允许裸文件名」的判据。
+func ValidateName(name string) error {
+	_, err := sanitizeName(name)
+	return err
+}
+
+// SessionDir 会话存档目录（<root>/<sessionID>）——写侧与读侧共用的落点判据。
+//
+// 会话目录拼装+前缀守卫（三重守卫之三）：净化后理论出不去，仍显式
 // 校验落点（防御纵深，read_spill 原语义）。
 //
 // 会话标识同样走 pathx.IsSafeFileName：旧实现的 filepath.Base 判等会把 ".."
 // 放行（Base("..") == ".."），于是 sessionID=".." 能让落点指到 spill 根目录的
 // **父目录**——三重守卫的前两道（定位符净化）根本不参与会话目录的判定，第三道
 // 的前缀校验又按同一 base 算，两道一起失效（实测可读出根目录外的文件）。
-func sessionDir(root, sessionID string) (string, error) {
+//
+// 导出理由（textx#132）：写侧宿主要在本仓外组装落盘路径时，不必重写一遍
+// 「会话标识合法 + 落点拼装」这两条判据——单源声明要覆盖写侧，不只是读侧。
+func SessionDir(root, sessionID string) (string, error) {
 	if strings.TrimSpace(root) == "" {
 		return "", errors.New("spill 面未装配（mcp.spill_dir 空），无存档可取")
 	}
@@ -116,7 +136,7 @@ func sessionDir(root, sessionID string) (string, error) {
 
 // resolve 会话隔离取文件路径（净化+前缀校验）。
 func resolve(root, sessionID, name string) (dir, p string, err error) {
-	dir, err = sessionDir(root, sessionID)
+	dir, err = SessionDir(root, sessionID)
 	if err != nil {
 		return "", "", err
 	}
@@ -131,9 +151,52 @@ func resolve(root, sessionID, name string) (dir, p string, err error) {
 	return dir, p, nil
 }
 
+// Save 写侧落盘：把 r 的内容写入 <root>/<sessionID>/<name>，返回写入字节数。
+//
+// 落点与读侧（List/ReadPage）**同一份判据**：会话目录由 SessionDir 拼装、
+// 文件名由 sanitizeName 校验（公开面是 ValidateName）——写侧不另写一套
+// （textx#132：写侧建文件此前不在单源内，宿主只能在本包外重写目录拼装与
+// 文件名净化，恰恰是包注释警告会漂移的那份判据）。
+//
+// 目录不存在时自动创建（MkdirAll）；同名文件覆盖写（O_TRUNC）。
+// 错误上下文带落盘路径（path=...），宿主可直接定位到出问题的那个文件。
+func Save(root, sessionID, name string, r io.Reader) (int64, error) {
+	if r == nil {
+		return 0, errors.New("存档内容读入器为空")
+	}
+	dir, err := SessionDir(root, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	base, err := sanitizeName(name)
+	if err != nil {
+		return 0, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return 0, errors.Wrap(err, "存档目录创建失败", "path", dir)
+	}
+	p := filepath.Join(dir, base)
+	// 前缀守卫：落点必须在本会话存档目录内（与 resolve 同一道防线，防御纵深）。
+	if !strings.HasPrefix(filepath.Clean(p), filepath.Clean(dir)+string(os.PathSeparator)) {
+		return 0, errors.Wrap(ErrBadName, "定位符越界（不在本会话存档目录内）", "path", p)
+	}
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return 0, errors.Wrap(err, "存档文件创建失败", "path", p)
+	}
+	n, err := io.Copy(f, r)
+	if cerr := f.Close(); err == nil && cerr != nil {
+		err = cerr
+	}
+	if err != nil {
+		return n, errors.Wrap(err, "存档写入失败", "path", p)
+	}
+	return n, nil
+}
+
 // List 会话存档清单（mtime 降序，最新在前）。
 func List(root, sessionID string) ([]Item, error) {
-	dir, err := sessionDir(root, sessionID)
+	dir, err := SessionDir(root, sessionID)
 	if err != nil {
 		return nil, err
 	}

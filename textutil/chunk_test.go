@@ -66,6 +66,49 @@ func TestChunkLinesDefaults(t *testing.T) {
 	}
 }
 
+// TestChunkLinesDefaultConstants 缺省参数导出成常量后，值本身与「缺省分支真的
+// 用它们」都要钉住（textx#129）——常量漂了或缺省分支绕开常量，测试即红。
+func TestChunkLinesDefaultConstants(t *testing.T) {
+	if DefaultChunkTarget != 160 || DefaultChunkHard != 400 {
+		t.Fatalf("缺省常量漂移：target=%d hard=%d", DefaultChunkTarget, DefaultChunkHard)
+	}
+	src := strings.Repeat("字", 500) + "\n" + strings.Repeat("短", 10)
+	a := ChunkLines(src, 0, 0)
+	b := ChunkLines(src, DefaultChunkTarget, DefaultChunkHard)
+	if len(a) != len(b) {
+		t.Fatalf("缺省分支应等价于显式传缺省常量：%d vs %d 片", len(a), len(b))
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			t.Fatalf("缺省分支第 %d 片与显式常量不符", i)
+		}
+	}
+}
+
+// TestChunkLinesBlankTextContract 空白文本返回 nil（片集合为空），此时往返契约
+// 不适用——godoc 已把这条限定写死，测试钉住行为与文档一致（textx#129）。
+//
+// 裁决记录：行为不变（既有测试早已钉死 nil），改的是文档——把「往返契约适用
+// 于非空白输入」这条限定补进 godoc，而不是把空白输入改成返回原文单片。
+func TestChunkLinesBlankTextContract(t *testing.T) {
+	for _, blank := range []string{"", " ", "\n", "   \n  ", "\t\t"} {
+		got := ChunkLines(blank, 160, 400)
+		if got != nil {
+			t.Fatalf("空白输入 %q 应返回 nil，得到 %v", blank, got)
+		}
+		// 契约在空白输入上不适用：join(片) != 原文，且这不是「丢内容」——
+		// 片集合为空即「无内容可切」，消费方归并得到空串。
+		if joined := strings.Join(got, ""); joined != "" {
+			t.Fatalf("空白输入 %q 的归并结果应为空串，得到 %q", blank, joined)
+		}
+	}
+	// 非空白输入（含首尾空白）往返契约仍然成立——限定只针对 TrimSpace 后为空。
+	nonBlank := "  \n首行\n尾行\n  "
+	if joined := strings.Join(ChunkLines(nonBlank, 160, 400), ""); joined != nonBlank {
+		t.Fatalf("非空白输入 join 应严格等于原文，得到 %q", joined)
+	}
+}
+
 func TestClampRuneBoundary(t *testing.T) {
 	s := "中文abc" // 6+3=9 字节：中文各 3 字节
 	if got := ClampRuneBoundary(s, 4); got != 3 {

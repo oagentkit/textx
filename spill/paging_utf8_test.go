@@ -152,6 +152,55 @@ func TestReadPageMidRuneOffsetRealigns(t *testing.T) {
 	}
 }
 
+// TestReadPageBoundaryGoldenValues 钉住改用 textutil 两向原语后**逐字不变**的
+// 分页边界值（textx#130）：回退向把预算终点拉回 rune 起点，前向向在预算不足
+// 一个字符时至少前进一个完整字符。这些是黄金值——实现漂一点就红。
+func TestReadPageBoundaryGoldenValues(t *testing.T) {
+	const body = "内容甲乙丙" // 内(0..2) 容(3..5) 甲(6..8) 乙(9..11) 丙(12..14)
+	root, name := writeSpill(t, body)
+
+	// limit=4：预算终点必落进 3 字节字符中间 ⇒ 每页恰好一个整字符。
+	want := []struct {
+		off    int64
+		bytes  int
+		text   string
+		nextOf int64
+	}{
+		{0, 3, "内", 3},
+		{3, 3, "容", 6},
+		{6, 3, "甲", 9},
+		{9, 3, "乙", 12},
+		{12, 3, "丙", 0}, // 尾页：EOF ⇒ 无 NextOffset
+	}
+	for _, w := range want {
+		pg, err := ReadPage(root, "s1", name, w.off, 4)
+		if err != nil {
+			t.Fatalf("off=%d 取页失败: %v", w.off, err)
+		}
+		if pg.Offset != w.off || pg.Bytes != w.bytes || pg.Content != w.text {
+			t.Fatalf("off=%d 页形态漂移: %+v（want bytes=%d content=%q）",
+				w.off, pg, w.bytes, w.text)
+		}
+		if pg.NextOffset != w.nextOf {
+			t.Fatalf("off=%d NextOffset 漂移: %d（want %d）", w.off, pg.NextOffset, w.nextOf)
+		}
+		if (w.nextOf == 0) != pg.EOF {
+			t.Fatalf("off=%d EOF 旗标漂移: %+v", w.off, pg)
+		}
+	}
+
+	// limit=1（小于单字符宽度）⇒ 走前向保底：每页恰好一个完整字符，不死循环。
+	for off, wantText := range []string{"内", "容", "甲", "乙", "丙"} {
+		pg, err := ReadPage(root, "s1", name, int64(off*3), 1)
+		if err != nil {
+			t.Fatalf("前向保底取页失败（off=%d）: %v", off*3, err)
+		}
+		if pg.Content != wantText {
+			t.Fatalf("off=%d 前向保底页内容漂移: %q（want %q）", off*3, pg.Content, wantText)
+		}
+	}
+}
+
 // TestReadPageRuneAlignedNextOffset 钉 NextOffset 恒为字符起点：顺序分页的
 // 下一个 off 直接可用（这正是「尾部回退后 NextOffset 用回退后的量」的意义
 // ——跨页字符整字符挪到下一页，无丢无损）。

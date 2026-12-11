@@ -83,3 +83,26 @@ func ClampRuneBoundary(s string, n int) int {
 	}
 	return n
 }
+
+// ClampRuneBoundaryForward 把字节下标 n 前进到所在 UTF-8 字符的起始边界
+// （切点落进多字节字符中间时会产生非法 UTF-8——向前切分的场景先经此钳制）。
+//
+// 它是 ClampRuneBoundary 的**前向对偶**：回退向把切点拉到**上一个**字符的起点
+// （被跨过的字符整字符归前一段），前向向把切点推到**下一个**字符的起点
+// （被跨过的字符整字符归后一段）。两向的差别只在「被跨过的字符归谁」，
+// 判据本身同源：切点必须落在 rune 起点上。
+//
+// n>=len(s) 返回 len(s)；n<=0 返回 0；n 恰在字符起点时不动。
+// 尾部是坏 UTF-8（连续续字节）时前进到 len(s)——如实带出，不假装切点合法。
+func ClampRuneBoundaryForward(s string, n int) int {
+	if n >= len(s) {
+		return len(s)
+	}
+	if n <= 0 {
+		return 0
+	}
+	for n < len(s) && !utf8.RuneStart(s[n]) {
+		n++
+	}
+	return n
+}

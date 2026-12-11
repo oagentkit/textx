@@ -24,6 +24,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/oagentkit/textx/textutil"
 	"github.com/oekit/pkg/errors"
 	"github.com/oekit/pkg/pathx"
 )
@@ -241,17 +242,16 @@ func ReadPage(root, sessionID, name string, off int64, limit int) (Page, error) 
 		// 预算装满且文件还有后续：终点可能切进字符，回退到最近的 rune 起点
 		//（被截字符整字符挪到下一页）。got<=n 即已读到 EOF：文件自己的
 		// 尾字节问题不属分页切坏，如实带出。
-		cut = int(n)
-		for cut > 0 && !utf8.RuneStart(buf[cut]) {
-			cut--
-		}
+		//
+		// 切点钳制走 textutil 的两向原语（textx#130）：回退向 ClampRuneBoundary、
+		// 前向向 ClampRuneBoundaryForward——「切点必须落在 rune 起点」这条判据
+		// 只此一份，本包不再内联各写一份。
+		head := string(buf[:got])
+		cut = textutil.ClampRuneBoundary(head, int(n))
 		if cut == 0 {
 			// 进度保底：预算小于单字符宽度，整页装不下一个字符——至少
 			// 前进一个完整字符（略超预算 ≤ utf8.UTFMax-1，分页器不死循环）。
-			cut = 1
-			for cut < got && !utf8.RuneStart(buf[cut]) {
-				cut++
-			}
+			cut = textutil.ClampRuneBoundaryForward(head, 1)
 		}
 	}
 	pg := Page{

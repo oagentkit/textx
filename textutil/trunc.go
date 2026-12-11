@@ -152,15 +152,31 @@ func TruncBytes(s string, budget int) (string, bool) { return stringx.TruncBytes
 // n<=0 返回省略号；无需截断时原样返回。
 func TruncEllipsis(s string, n int) string { return stringx.TruncEllipsis(s, n) }
 
-// TruncNote 截断并追加中文注记后缀（截断留痕语义单源：超限截断的输出带
+// TruncWithNote 截断并追加中文注记后缀（截断留痕语义单源：超限截断的输出带
 // 「…（注记）」尾巴，调用方/模型可感知截断发生）。无需截断时原样返回；
 // 注记以「…（」开头自行拼接，调用方传纯文字（如 "超长行截断"）。
-func TruncNote(s string, n int, note string) string {
+//
+// 改名说明（textx#131）：本函数原名 TruncNote，与 spill.TruncNote（溢出留痕的
+// 参数结构体）**同名异义**——同一模块两个导出标识符语义完全无关，双 import 的
+// 消费方必有一方要 alias，全局 grep「TruncNote」也双向混淆。更名 TruncWithNote
+// 后，spill 侧的 TruncNote（结构体）不改名。
+//
+// 旧名 TruncNote 保留为 Deprecated 别名一个 minor 周期（见下），期间调用点逐个迁移。
+func TruncWithNote(s string, n int, note string) string {
 	out, truncated := TruncRunes(s, n)
 	if truncated {
 		return out + "…（" + note + "）"
 	}
 	return out
+}
+
+// TruncNote 截断并追加中文注记后缀（截断留痕语义单源）。
+//
+// Deprecated: 已更名为 TruncWithNote（textx#131：与 spill.TruncNote 同名异义，
+// 同一模块两个导出标识符语义无关）。本别名保留一个 minor 周期后移除——
+// 请改用 TruncWithNote。
+func TruncNote(s string, n int, note string) string {
+	return TruncWithNote(s, n, note)
 }
 
 // FitInputNote 窗口预算截断的统一注记文案（llm.fitInput 与 llm/wrap 共用

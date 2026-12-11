@@ -20,6 +20,17 @@
 // 解析面要求各字段不含空格；path 由**写入侧 StorePath 与解析面共用的
 // validRelPath** 双向净化（写入侧产出后自检、解析面收下前校验）——解析面是读入面，
 // 文本可来自模型复述或被注入的外部内容，不能依赖写入侧的保证。
+//
+// ## 写入侧自检在产出点（textx#133）
+//
+// 上述「写入侧产出后自检」此前只落在 StorePath 一处：Render 是**手工组装
+// Ref** 时的产出点（复用已落盘对象重建占位），它不经过 StorePath，于是非法
+// Ref.Path 原样写进字段区，产出的占位文本 Parse 恒拒——「这条历史上外置过
+// 什么」的对账/审计静默漏条目，而占位文本是跨轮复用的串，坏文本会逐轮存续。
+//
+// ⇒ Render 与解析面共用同一份 validRelPath 判据，并提供**双出口**：
+// RenderValid 给出「这份文本能否被收回」的判定（不满足时不产出文本），
+// Render 保持既有语义（逐字节不变）并在 godoc 里钉死前置条件。
 package offload
 
 import (
@@ -66,7 +77,35 @@ type Ref struct {
 // 跨过阈值后替换一定是净赚（见 offload.go 包注释「关键取舍一」）。
 // 同一 (Ref, hint) 必须产出**逐字节相同**的文本，故渲染内不含时间戳、序号、
 // 随机数等任何随轮变化的成分。
+//
+// **前置条件（写入侧自检，textx#133）**：r.Path 必须是合法相对路径（过
+// validRelPath——与解析面同一份判据），kind/id 非空。违反时本函数**不拒绝**
+// （输出逐字节不变，既有消费方不受影响），但产出的文本 Parse 必拒：
+// 非法 Path 原样写进字段区会破坏字段分词，坏串还会跨轮复用逐轮存续。
+// ⇒ 需要判定结论的调用方（手工组装 Ref 的宿主）改用 RenderValid。
 func Render(r Ref, hint string) string {
+	out, _ := renderChecked(r, hint)
+	return out
+}
+
+// RenderValid 同 Render，但给出**写入侧自检**结论：满足前置条件返回
+// (文本, true)；不满足返回 ("", false)——fail-closed，不产出任何文本
+// （宁可不出，也不产出解析面必拒的坏串）。
+//
+// 自检判据与 Parse 的收下判据同源：r.Path 过 validRelPath（path.go 里那份，
+// 写入侧与解析面共用），且 kind/id 非空（Parse 的字段齐全要求）——
+// 满足时产出的文本**必能被 Parse 收回**（往返成立）。
+func RenderValid(r Ref, hint string) (string, bool) {
+	out, ok := renderChecked(r, hint)
+	if !ok {
+		return "", false
+	}
+	return out, true
+}
+
+// renderChecked 渲染 + 写入侧自检（Render 与 RenderValid 的**同一份**实现：
+// 两条出口的文本必逐字节相同，自检判据也只此一份，不各写一套）。
+func renderChecked(r Ref, hint string) (string, bool) {
 	h := strings.TrimSpace(hint)
 	if h == "" {
 		h = DefaultRetrieveHint
@@ -83,7 +122,7 @@ func Render(r Ref, hint string) string {
 	b.WriteString(markerSuffix)
 	b.WriteString(" ")
 	b.WriteString(h)
-	return b.String()
+	return b.String(), validRelPath(r.Path) && r.Kind != "" && r.ID != ""
 }
 
 // Parse 解析占位文本：命中定长前缀且字段齐全才返回 true，否则返回 (零值, false)。

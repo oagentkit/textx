@@ -91,6 +91,43 @@ func TestSplitRunes(t *testing.T) {
 	}
 }
 
+// TestTruncWithNote 截断+注记原语：超限截断时输出带「…（注记）」尾巴，
+// 未截断时原样返回（textx#131 更名后的主入口）。
+func TestTruncWithNote(t *testing.T) {
+	cases := []struct {
+		in, note, want string
+		n              int
+	}{
+		{"hello world", "超长行截断", "hello…（超长行截断）", 5},
+		{"hello", "超长行截断", "hello", 10},
+		{"你好世界", "截断", "你好…（截断）", 2},
+		{"", "注", "", 0},
+	}
+	for _, c := range cases {
+		if got := TruncWithNote(c.in, c.n, c.note); got != c.want {
+			t.Errorf("TruncWithNote(%q, %d, %q) = %q, want %q", c.in, c.n, c.note, got, c.want)
+		}
+	}
+}
+
+// TestTruncNoteDeprecatedAlias 旧名 TruncNote 在别名期内必须与新名**逐字同效**
+// （textx#131）——外部调用点不迁移也不改行为；别名期满移除前这条用例即失效信号。
+func TestTruncNoteDeprecatedAlias(t *testing.T) {
+	cases := []struct {
+		in, note string
+		n        int
+	}{
+		{"hello world", "超长行截断", 5},
+		{"hello", "注", 10},
+		{"你好世界", "截断", 2},
+	}
+	for _, c := range cases {
+		if got, want := TruncNote(c.in, c.n, c.note), TruncWithNote(c.in, c.n, c.note); got != want {
+			t.Errorf("Deprecated 别名与新名不同效: TruncNote=%q TruncWithNote=%q", got, want)
+		}
+	}
+}
+
 func TestTruncBytesRuneAligned(t *testing.T) {
 	s := "技能名字很长"                      // 每字 3 字节
 	out, truncated := TruncBytes(s, 4) // 预算落在第 2 字内 → 回退到 3 字节边界

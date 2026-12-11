@@ -2,6 +2,252 @@
 
 > 本文件由 `matrix-tools/scripts/gen_changelogs.py` 从 git 历史生成，按 tag 切段、取每段内的 conventional commit 渲染。
 
+## [v0.15.0] — 2026-12-11
+
+### 新增(offload)：占位文本产出点补写入侧自检 + RenderValid 双出口
+
+## 为什么
+占位文本契约自述「path 由写入侧 StorePath 与解析面共用的 validRelPath 双向净化
+（写入侧产出后自检、解析面收下前校验）」——但**自检只落在 StorePath 与 Parse
+两处，Render 这一处没有**：Render 是手工组装 Ref 时的产出点（宿主复用已落盘
+对象重建占位），不经 StorePath，于是 r.Path 原样写进字段区：
+- 含空格的 Path 直接破坏字段分词（"blobs/a b/x.png" → 字段区多出一个裸词），
+  产出的占位文本 Parse 恒 false；
+- 「这条历史上外置过什么」的对账/审计静默漏条目；
+- 占位文本是跨轮复用的串，坏文本会逐轮存续。
+## 改了什么
+- Render 的实现抽出共享的 renderChecked：渲染与写入侧自检同一份实现，两条出口
+  的文本必逐字节相同，自检判据也只此一份；
+- 新增 RenderValid(r Ref, hint string) (string, bool) 双出口：r.Path 过既有
+  validRelPath（path.go 里那份，与解析面共用，**不复制**）且 kind/id 非空
+  （Parse 的字段齐全要求）时返回 (文本, true)；否则返回 ("", false)——fail-closed，
+  不产出任何文本（宁可不出，也不产出解析面必拒的坏串）；
+- Render 的签名与**输出逐字节不变**（既有消费方零影响），godoc 钉死前置条件并
+  指向 RenderValid；包注释补上「写入侧自检在产出点」这一节；
+- 补用例：Render 输出逐字节不变的钉用例、**往返性质测试**（合法输入域内 Render
+  产物必须 Parse 成功且字段逐字相符）、非法 Path 判红表（含空格/路径穿越/绝对
+  路径/点段/非法字符集/空路径）、空 kind/id 判红、判红时 Render 仍保持既有语义。
+## 兼容性实测
+go build ./... / go test -race ./... 全绿，golangci-lint 0 issue，gofmt 干净。
+导出面只增不改（新增 RenderValid 一个函数），Render 的签名与语义未变
+⇒ apidiff 无 BREAKING。
+
+### 新增(spill)：补写侧原语 Save + 会话目录/文件名判据器
+
+## 为什么
+spill 的包注释自述「写侧清理共用同一套文件名净化、会话隔离……各写一份必漂移」
+——但这句单源声明此前只覆盖了**读侧与清理侧**：写侧建文件完全不在单源内。
+全包导出面（TruncNote/TruncHint/ParseHint/List/ReadPage/Prune/Page/Item…）
+没有任何 Write/Save，宿主要产出 <root>/<sessionID>/<name> 合规存档文件，只能在
+本包外重写目录拼装与文件名净化——恰恰是包注释警告会漂移的那份判据。
+## 改了什么
+两档都做（issue 给的是「或」，此处按判据面缺口一次补齐）：
+- 新增 Save(root, sessionID, name string, r io.Reader) (int64, error)：
+  写侧落盘。落点与读侧（List/ReadPage）**同一份判据**——会话目录由 SessionDir
+  拼装、文件名由 sanitizeName 校验；目录不存在自动创建（MkdirAll），同名覆盖写
+  （O_TRUNC）；错误上下文带落盘路径（path=...），宿主可直接定位到出问题的文件；
+- 私有 sessionDir 导出为 SessionDir(root, sessionID) (string, error)：
+  **沿用包内既有形态**（私有判据本就返回 error——root 未装配 / 会话标识非法两种
+  拒绝态不能丢，故不按 issue 原文的 string 单返回值导出）；
+- 新增 ValidateName(name string) error：文件名判据器，与 sanitizeName 同一份
+  判据（pathx.IsSafeFileName），不合规则返回 ErrBadName；
+- 包注释补上「写侧落盘与清理共用同一套」的覆盖面。
+## 兼容性实测
+go build ./... / go test -race ./... 全绿，golangci-lint 0 issue，gofmt 干净。
+本包定级 Stable，只允许 additive 变更：本次**只有新增导出符号**（Save /
+SessionDir / ValidateName），既有导出符号的签名、语义、默认值一律未动
+（私有 sessionDir 更名为导出 SessionDir 是私有面变化，不影响既有导出面）
+⇒ apidiff 无 BREAKING。
+补用例：落盘后读侧可取回（List/ReadPage 往返）、覆盖写、非法名拒收（判 ErrBadName
+且不留文件）、非法会话标识/空根目录/空读入器拒收、落盘失败时错误上下文含路径、
+ValidateName 与 SessionDir 的判据表。
+
+### 新增(textutil)：补 ClampRuneBoundary 的前向对偶原语 + spill 改调单源
+
+## 为什么
+textutil 只导出回退向的切点钳制（ClampRuneBoundary），前向扫描在家族内散落
+三仓各写一份（oekit/pkg/stringx、runtime/pacer、本仓 spill）——改判定（如换行
+序列、坏 UTF-8 容忍度）时四处漂移，没有单源面可依。
+本仓内还有一处同仓跨包重复：spill.ReadPage 的回退扫描与 ClampRuneBoundary
+同判据却各写一份。
+## 改了什么
+- textutil 新增 ClampRuneBoundaryForward(s, n)：把字节下标**前进**到所在 UTF-8
+  字符的起始边界，是 ClampRuneBoundary 的前向对偶（回退向把切点拉到上一个字符
+  起点，前向向推到下一个——差别只在「被跨过的字符归谁」，判据同源）；
+- spill.ReadPage 的两处内联扫描改调 textutil 原语：回退处用 ClampRuneBoundary，
+  进度保底处用 ClampRuneBoundaryForward；
+- 补用例：前向原语的边界用例表（起点/续字节中间/末尾/超界/负数/空串/尾部坏
+  UTF-8）、两向对偶性质用例、spill 侧分页边界黄金值用例（逐页 offset/bytes/
+  content/NextOffset 钉死）。
+## 兼容性实测
+- 行为等价性用差分实测自证：把改前内联扫描与改后原语调用在 38 万余条随机输入
+  （含坏 UTF-8、随机字节、多字节为主）上逐例比对，cut 值零差异；
+- go build ./... 与 go test -race ./textutil/ ./spill/ 全绿；
+- 导出面只增不改（新增一个函数），既有签名与行为逐字不变 ⇒ apidiff 无 BREAKING。
+跨仓三处（oekit/pkg/stringx、runtime/pacer 等）不在本仓范围，未改。
+
+### 修复(textutil)：ChunkLines 缺省参数导出成常量 + 空白文本契约写进 godoc
+
+## 为什么
+ChunkLines 的缺省 target/hard 硬编码 160/400，调用方与测试只能抄字面量——
+无法引用「与缺省一致」的语义（家族自要求「三处声明同源」不齐）。
+godoc 承诺 join(所有片) 严格等于原文，但空白文本（TrimSpace 后为空）返回 nil
+时片集合为空 ⇒ join(片)==""≠原文，契约在边界输入下断裂且文档未限定：
+按序归并的消费方遇空白输入会静默拿到空串。
+## 改了什么
+- 导出 DefaultChunkTarget=160 / DefaultChunkHard=400，缺省分支改为引用它们；
+- godoc 补限定：TrimSpace 后为空的输入返回 nil，此时往返契约不适用；
+- 裁决：**改文档不改行为**。既有测试已钉死「空白返回 nil」，改成返回原文单片
+  会改变既有消费方看到的片集合（空白输入从「无片」变成「一片」），属于语义变更。
+  空白文本本就无可分行的内容，返回 nil 是「无内容可切」的显式表达，不是丢内容；
+- 补用例：缺省常量值钉死 + 缺省分支与显式传常量逐片等价 + 空白输入契约
+  （空白 → nil 且归并为空串；含首尾空白的非空白输入往返仍成立）。
+## 兼容性实测
+go build ./... 与 go test -race ./textutil/ 全绿；导出面只增不改（新增两个常量），
+既有函数签名与行为逐字不变 ⇒ apidiff 无 BREAKING。
+
+### 重构(textutil)：TruncNote 更名 TruncWithNote + 旧名保留 Deprecated 别名一个 minor
+
+## 为什么
+textutil.TruncNote（截断并加注记的原语）与 spill.TruncNote（溢出留痕的参数
+结构体）同名异义——同一模块两个导出标识符语义完全无关：
+- engine 类消费方（截断 + 落盘提示大概率同用）双 import 时必有一方要 alias；
+- 全局 grep「TruncNote」双向混淆，定位不到到底说的是哪一个。
+## 改了什么
+- textutil 侧截断原语更名 TruncWithNote（语义未变，逐字同实现）；
+- 旧名 TruncNote 保留为 Deprecated 别名**一个 minor 周期**，godoc 带
+  「Deprecated:」标准标注 → 别名期内外部调用点无需改代码即可继续编译与运行；
+- spill 侧结构体 TruncNote **不改名**（改名的是 textutil 侧——它是函数，撞名时
+  函数改名不破坏结构体的字段字面量用法）；
+- 仓内消费点核查：textx 仓内除定义外无 textutil.TruncNote 调用点，无需迁移；
+- 补用例：新名行为用例 + Deprecated 别名与新名逐字同效用例（别名期满移除前，
+  这条用例即失效信号）。
+## 兼容性实测
+go build ./... 与 go test -race ./textutil/ 全绿，golangci-lint 0 issue。
+导出面：TruncNote 保留（Deprecated）+ 新增 TruncWithNote ⇒ 无符号删除、
+无签名变更 ⇒ apidiff 无 BREAKING；发版时 CHANGELOG 需按「更名 + 别名期」
+口径标注（措辞由发版侧写）。
+跨仓调用点（oagentkit/llm、oagentkit/rag、yi-nology/argus-service 共 11 处）
+不在本仓范围，未改——别名期内它们仍可编译运行，可各自在窗口期内迁移。
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/pkg v0.78.0
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oekit/pkg` | `v0.76.0` | `v0.78.0` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG 条目（版本段由下次发版的 `prewrite` 生成）。
+无站点生成物（该仓不需要）
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/pkg v0.76.0
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oekit/pkg` | `v0.73.0` | `v0.76.0` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG 条目（版本段由下次发版的 `prewrite` 生成）。
+无站点生成物（该仓不需要）
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/pkg v0.75.0
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oekit/pkg` | `v0.73.0` | `v0.75.0` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG 条目（版本段由下次发版的 `prewrite` 生成）。
+无站点生成物（该仓不需要）
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/pkg v0.73.0
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oekit/pkg` | `v0.71.0` | `v0.73.0` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG 条目（版本段由下次发版的 `prewrite` 生成）。
+无站点生成物（该仓不需要）
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/pkg v0.71.0
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oekit/pkg` | `v0.70.1` | `v0.71.0` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG 条目（版本段由下次发版的 `prewrite` 生成）。
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/pkg v0.70.1
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oekit/pkg` | `v0.70.0` | `v0.70.1` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG 条目（版本段由下次发版的 `prewrite` 生成）。
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/pkg v0.70.0
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oekit/pkg` | `v0.69.0` | `v0.70.0` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG 条目（版本段由下次发版的 `prewrite` 生成）。
+
+
+- 文档(readme)：同步 textutil/spill/offload 的导出面变化 (#129 #130 #131 #132 #133)
+
+## 为什么
+本轮五条 issue 改了三个包的导出面（新增常量与原语、更名 + 别名、新增写侧
+原语与双出口）——README 的包职责表是「人看的真相」，不改就与 godoc 漂移。
+## 改了什么
+- textutil：补缺省常量 `DefaultChunkTarget`/`DefaultChunkHard`、切点 rune
+  边界钳制两向（回退 `ClampRuneBoundary` / 前向 `ClampRuneBoundaryForward`）、
+  截断注记原语更名 `TruncWithNote`（旧名别名期内保留）；
+- spill：补写侧落盘（`Save` + `SessionDir`/`ValidateName` 判据单源）；
+- offload：补占位文本产出点的写入侧自检（`RenderValid` 双出口）。
+## 兼容性实测
+纯文档改动（README.md），不改任何代码路径 ⇒ 无行为差异，无需额外验收。
+
+
 ## [v0.14.1] — 2026-12-05
 
 - 杂务(deps)：依赖地板追到最新——github.com/oekit/pkg v0.69.0

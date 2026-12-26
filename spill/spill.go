@@ -32,9 +32,17 @@ import (
 	"github.com/oekit/pkg/pathx"
 )
 
+// locatorNamePattern 存档文件名/提示定位符的唯一字符集（textx#153）：提示定位符
+// （hintLocatorRe 的捕获组）与读写侧名字净化（locatorNameRe）共用这一份——
+// Save/ValidateName 放行的名字必须能经 TruncHint→ParseHint 无损往返。
+const locatorNamePattern = `[A-Za-z0-9._-]+`
+
 // 契约锚点（与前端 spillHintOf 同判据）：截断标记「输出超预算已截断」+ 定位符
 // 「spill:<name>」（name 限定安全字符集，解析面与净化面同集）。
-var hintLocatorRe = regexp.MustCompile(`spill:([A-Za-z0-9._-]+)`)
+var hintLocatorRe = regexp.MustCompile(`spill:(` + locatorNamePattern + `)`)
+
+// locatorNameRe 名字净化的字符集判据（锚定形态；与 hintLocatorRe 捕获组同集）。
+var locatorNameRe = regexp.MustCompile(`^` + locatorNamePattern + `$`)
 
 // hintBoxRe 完整提示框（TruncHint 三种形态的公共骨架，textx#152）：固定开头
 // 「…【输出超预算已截断：省略中段 N 字节（全长 M）」+ 同一行的固定结尾「】…」。
@@ -89,22 +97,30 @@ type Item struct {
 	ModTime time.Time
 }
 
-// ErrBadName 定位符非法（含分隔符/点段/空名）。
+// ErrBadName 定位符非法（含分隔符/点段/空名/字符集之外的字符）。
 var ErrBadName = errors.New("定位符非法（只允许本会话存档目录下的裸文件名）")
 
 // sanitizeName 定位符净化（read_spill 三重守卫之一/二）：单段裸文件名，
-// 含分隔符/点段即拒——LLM 面与控制台面同一判据。
+// 含分隔符/点段/字符集外字符即拒——LLM 面与控制台面同一判据。
 //
-// 判据委托 oekit/pkg/pathx.IsSafeFileName：它是**判定器**（不合规则直接说不合格，
-// 不改写），且比手搓版更严——除分隔符与 "."/".." 点段外，还拒 Windows 盘符
-// 相对路径（"C:foo.bundle"），fail-closed（同一段载荷在 Linux/Windows 上得到
-// 同一结论）。
+// 判据两条都要过：
+//
+//  1. **字符集**：只允许 `[A-Za-z0-9._-]`（locatorNameRe，与提示定位符
+//     hintLocatorRe 的捕获组同一份 locatorNamePattern）。此前只判
+//     pathx.IsSafeFileName——空格/CJK/冒号/加号全放行，而提示定位符只认 ASCII
+//     安全集 ⇒ 合法名字经 TruncHint→ParseHint 往返后被静默截断成前缀
+//     （`archive.log 备份` → `archive.log`，撞上同会话旧存档就静默取回错文件）
+//     或整个丢失（CJK 名）——写侧判据与提示契约在同包内脱节（textx#153）。
+//     首尾空白**不静默裁剪**：裁剪会让 ValidateName 放行一个 TruncHint 原样渲染
+//     时带空白的名字（`spill: a.txt` 解析不到定位符），往返同样断裂 ⇒ 直接拒。
+//  2. **裸文件名**：委托 oekit/pkg/pathx.IsSafeFileName（**判定器**，不合规则直接
+//     说不合格、不改写）——除分隔符与 "."/".." 点段外，还拒 Windows 盘符相对路径
+//     （"C:foo.bundle"），fail-closed（同一段载荷在 Linux/Windows 上得到同一结论）。
 //
 // 旧实现用 filepath.Base 判等，而 filepath.Base("..") == ".."、filepath.Base(".") == "."
 // ——两个点段都会被放行；改用 pathx 后一并堵上。
 func sanitizeName(name string) (string, error) {
-	name = strings.TrimSpace(name)
-	if !pathx.IsSafeFileName(name) {
+	if !locatorNameRe.MatchString(name) || !pathx.IsSafeFileName(name) {
 		return "", ErrBadName
 	}
 	return name, nil
@@ -112,8 +128,10 @@ func sanitizeName(name string) (string, error) {
 
 // ValidateName 校验存档文件名（裸文件名判据，与读侧定位符净化**同一份**）。
 //
-// 判据委托 sanitizeName（pathx.IsSafeFileName）：不合法的名字返回 ErrBadName，
-// 合法返回 nil。首尾空白按读侧同一口径裁剪（读侧裁剪后用裁剪后的名字落盘）。
+// 判据委托 sanitizeName：字符集与提示定位符 hintLocatorRe 同集 `[A-Za-z0-9._-]`
+// + pathx.IsSafeFileName 的裸文件名守卫；不合法的名字返回 ErrBadName，合法返回 nil。
+// 首尾空白不裁剪、一律判非法——保证 ValidateName/Save 放行的每一个名字都能经
+// TruncHint→ParseHint 无损往返（textx#153）。
 //
 // 导出理由（textx#132）：写侧宿主要在自己拼路径之前先判名字合不合法时，
 // 不必在包外重写一份「只允许裸文件名」的判据。

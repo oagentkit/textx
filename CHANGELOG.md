@@ -2,6 +2,55 @@
 
 > 本文件由 `matrix-tools/scripts/gen_changelogs.py` 从 git 历史生成，按 tag 切段、取每段内的 conventional commit 渲染。
 
+## [v0.17.1] — 2026-12-27
+
+### 修复(spill)：读侧兼容旧版落盘的非 ASCII 名存档（#160）
+
+#153 将写侧名字字符集收窄到 [A-Za-z0-9._-] 后，读侧沿用了同一份判据，
+导致 v0.16.x 已合法落盘的 CJK/带空格存档在 List 中仍列出、ReadPage 却
+恒报 ErrBadName，跨升级的在途会话取不回自己的存档。
+按 issue 期望第 1 条做最小根因修复：
+- 新增读侧判据 readName：只守 pathx.IsSafeFileName（分隔符/点段/盘符/
+  绝对路径/越界照旧拒），不要求写侧字符集；resolve/ReadPage 走 readName。
+- 写侧 sanitizeName / ValidateName / Save 保持 #153 的严格字符集不变。
+- List 与 ReadPage 读侧判据一致；Prune 行为不变（只补 godoc 说明）。
+- 同步更新 ErrBadName/resolve/List/ReadPage/ValidateName godoc。
+- 新增 legacy_name_compat_test.go 回归：旧 CJK/带空格名 List 列出且
+  ReadPage 读回、ASCII 对照、危险名仍拒、写侧仍拒非字符集名；
+  调整 #153 用例中「盘上不存在的读侧名字报 ErrBadName」的断言。
+Closes #160
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/pkg v0.92.0
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oekit/pkg` | `v0.91.0` | `v0.92.0` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG **条目**（版本段由发版的 `prewrite` 生成；本仓已有待发版段时，同 PR 会把它重刷到含本次提交——见 PR 正文「待发版段」一节）。
+无站点生成物（该仓不需要）
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/pkg v0.91.0
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oekit/pkg` | `v0.90.0` | `v0.91.0` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG **条目**（版本段由发版的 `prewrite` 生成；本仓已有待发版段时，同 PR 会把它重刷到含本次提交——见 PR 正文「待发版段」一节）。
+无站点生成物（该仓不需要）
+
+
 ## [v0.17.0] — 2026-12-26
 
 ### 修复(diffx)：unquoteC 补齐 git 的 \a \b \f \v \r 字母转义——控制字符文件名不再带残渣、map 匹配不再静默落空（#154）

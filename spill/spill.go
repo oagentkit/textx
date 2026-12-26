@@ -36,6 +36,12 @@ import (
 // 「spill:<name>」（name 限定安全字符集，解析面与净化面同集）。
 var hintLocatorRe = regexp.MustCompile(`spill:([A-Za-z0-9._-]+)`)
 
+// hintBoxRe 完整提示框（TruncHint 三种形态的公共骨架，textx#152）：固定开头
+// 「…【输出超预算已截断：省略中段 N 字节（全长 M）」+ 同一行的固定结尾「】…」。
+// 截断旗标只认完整提示框，定位符只在框内取——正文（工具输出，可控）里的
+// 「输出超预算已截断」字样或「spill:x」字样都落在框外，不参与判据。
+var hintBoxRe = regexp.MustCompile(`…【输出超预算已截断：省略中段 -?\d+ 字节（全长 -?\d+）[^\n]*】…`)
+
 // TruncNote 参数：省略字节数/全长/存档定位与路径（retrievable=read_spill 已授予）。
 type TruncNote struct {
 	Omit        int
@@ -58,11 +64,19 @@ func TruncHint(n TruncNote) string {
 
 // ParseHint 解析截断提示：返回定位符与截断旗标（无提示=零值）。Go 侧消费者
 // （tool_result 事件结构化字段）与前端 spillHintOf 同判据——改契约双侧同步。
+//
+// 只认**完整提示框**（TruncHint 生成的固定形态），且定位符只在框内取（textx#152）：
+// 提示在真实链路里插在输出中段（head + hint + tail），正文既可出现在提示之前也
+// 可出现在之后——在全文上做子串判/最左匹配会被正文里的同名文字抢占（未截断的输出
+// 也误报 truncated=true，或定位符指向正文里恰好长得像存档名的串）。多个完整提示框时
+// 取最后一个（嵌套截断/拼接输出：后出现的提示在外层）。
 func ParseHint(text string) (locator string, truncated bool) {
-	if !strings.Contains(text, "输出超预算已截断") {
+	boxes := hintBoxRe.FindAllString(text, -1)
+	if len(boxes) == 0 {
 		return "", false
 	}
-	if m := hintLocatorRe.FindStringSubmatch(text); len(m) == 2 {
+	box := boxes[len(boxes)-1]
+	if m := hintLocatorRe.FindStringSubmatch(box); len(m) == 2 {
 		return m[1], true
 	}
 	return "", true

@@ -15,7 +15,8 @@ import (
 )
 
 // TestNameCharsetMatchesHintLocator 判据收口：放行的名字必往返无损，
-// 字符集之外的名字在 ValidateName/Save/ReadPage 三面一律拒收。
+// 字符集之外的名字在写侧 ValidateName/Save 一律拒收（读侧对盘上既有旧存档
+// 只读兼容见 #160，legacy_name_compat_test.go）。
 func TestNameCharsetMatchesHintLocator(t *testing.T) {
 	legal := []string{
 		"plain-archive.txt", "archive.log", "a_b-c.1", "_x", "X.Y-Z_09",
@@ -62,7 +63,8 @@ func TestNameCharsetMatchesHintLocator(t *testing.T) {
 // TestSaveRejectsNameThatWouldTruncateLocator 复现 issue #153 场景：旧判据放行
 // "archive.log 备份" 并落盘，TruncHint 渲染后 ParseHint 只取到前缀 "archive.log"
 // ——同会话恰好有旧存档 "archive.log" 时按结构化定位符取回读到的是**另一份存档**。
-// 收口后该名在写侧/读侧即被拒收，旧存档不受影响。
+// 收口后该名在写侧即被拒收（不落盘）；读侧对盘上已存在的旧非 ASCII 名只读兼容
+// （textx#160），此名盘上不存在 ⇒ 取不到，但报的是「存档不存在」而非 ErrBadName。
 func TestSaveRejectsNameThatWouldTruncateLocator(t *testing.T) {
 	root := t.TempDir()
 	if _, err := Save(root, "sess-1", "archive.log", strings.NewReader("OLD-ARCHIVE-CONTENT")); err != nil {
@@ -76,8 +78,8 @@ func TestSaveRejectsNameThatWouldTruncateLocator(t *testing.T) {
 	if _, err := Save(root, "sess-1", newName, strings.NewReader("NEW-ARCHIVE-CONTENT")); !errors.Is(err, ErrBadName) {
 		t.Fatalf("Save(%q) 应判 ErrBadName，得到 %v", newName, err)
 	}
-	if _, err := ReadPage(root, "sess-1", newName, 0, 100); !errors.Is(err, ErrBadName) {
-		t.Fatalf("ReadPage(%q) 应判 ErrBadName，得到 %v", newName, err)
+	if _, err := ReadPage(root, "sess-1", newName, 0, 100); err == nil || errors.Is(err, ErrBadName) {
+		t.Fatalf("ReadPage(%q) 盘上无此存档应报不存在而非 ErrBadName，得到 %v", newName, err)
 	}
 
 	// CJK 名同型：旧判据放行、定位符整个丢失

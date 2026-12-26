@@ -97,7 +97,8 @@ type Item struct {
 	ModTime time.Time
 }
 
-// ErrBadName 定位符非法（含分隔符/点段/空名/字符集之外的字符）。
+// ErrBadName 定位符非法（含分隔符/点段/空名/绝对路径/盘符；写侧另拒字符集
+// 之外的字符——读侧对会话目录下已有存档的字符集兼容见 readName，textx#160）。
 var ErrBadName = errors.New("定位符非法（只允许本会话存档目录下的裸文件名）")
 
 // sanitizeName 定位符净化（read_spill 三重守卫之一/二）：单段裸文件名，
@@ -126,12 +127,32 @@ func sanitizeName(name string) (string, error) {
 	return name, nil
 }
 
-// ValidateName 校验存档文件名（裸文件名判据，与读侧定位符净化**同一份**）。
+// readName 读侧定位符净化（textx#160）：只守 pathx.IsSafeFileName（拒分隔符、
+// 点段、绝对路径、盘符），**不要求**写侧字符集 locatorNameRe。
+//
+// 为什么与写侧分叉：字符集 `[A-Za-z0-9._-]` 是写侧为了「TruncHint→ParseHint
+// 无损往返」收的（textx#153），对读侧不是安全判据——v0.16.x 及以前 Save 放行过
+// 含 CJK/空格的名字且已合法落盘（如「日志-2026.txt」「archive.log 备份」）。
+// 读写共用严格判据会让旧存档「List 列得出、ReadPage 恒报 ErrBadName」，跨升级
+// 的在途会话取不回自己的存档。安全守卫 pathx.IsSafeFileName 读写共用、不削弱；
+// 写侧（Save/ValidateName）仍走 sanitizeName 的严格判据，不因读侧放宽而放行新写。
+func readName(name string) (string, error) {
+	if !pathx.IsSafeFileName(name) {
+		return "", ErrBadName
+	}
+	return name, nil
+}
+
+// ValidateName 校验存档文件名（写侧裸文件名判据）。
 //
 // 判据委托 sanitizeName：字符集与提示定位符 hintLocatorRe 同集 `[A-Za-z0-9._-]`
 // + pathx.IsSafeFileName 的裸文件名守卫；不合法的名字返回 ErrBadName，合法返回 nil。
 // 首尾空白不裁剪、一律判非法——保证 ValidateName/Save 放行的每一个名字都能经
 // TruncHint→ParseHint 无损往返（textx#153）。
+//
+// 写侧始终严格；读侧（List/ReadPage）对 v0.16.x 及以前已落盘的非字符集名存档
+// 只读兼容（见 readName，textx#160）——两份判据只在「字符集」一维分叉，安全
+// 守卫 pathx.IsSafeFileName 读写共用且不削弱。
 //
 // 导出理由（textx#132）：写侧宿主要在自己拼路径之前先判名字合不合法时，
 // 不必在包外重写一份「只允许裸文件名」的判据。
@@ -166,13 +187,16 @@ func SessionDir(root, sessionID string) (string, error) {
 	return filepath.Join(root, sess), nil
 }
 
-// resolve 会话隔离取文件路径（净化+前缀校验）。
+// resolve 会话隔离取文件路径（读侧净化+前缀校验）。
+//
+// 读侧名字走 readName：只守 pathx.IsSafeFileName（分隔符/点段/盘符/越界照旧拒），
+// 不要求写侧字符集——会话目录下已落盘的旧非 ASCII 名存档可读回（textx#160）。
 func resolve(root, sessionID, name string) (dir, p string, err error) {
 	dir, err = SessionDir(root, sessionID)
 	if err != nil {
 		return "", "", err
 	}
-	base, err := sanitizeName(name)
+	base, err := readName(name)
 	if err != nil {
 		return "", "", err
 	}
@@ -227,6 +251,10 @@ func Save(root, sessionID, name string, r io.Reader) (int64, error) {
 }
 
 // List 会话存档清单（mtime 降序，最新在前）。
+//
+// 列出会话目录下全部普通文件（含 v0.16.x 及以前落盘的非 ASCII 名旧存档）；
+// 与 ReadPage 的读侧判据一致：列出的每个条目都能被 ReadPage 读回（textx#160）。
+// 这些旧名不在写侧字符集内，不会被 Save 新建，只会被 Prune 按龄/按数清走。
 func List(root, sessionID string) ([]Item, error) {
 	dir, err := SessionDir(root, sessionID)
 	if err != nil {
@@ -267,6 +295,12 @@ type Page struct {
 
 // ReadPage 会话隔离分页取回：off<0 视作 0、>total 收到 total；limit<=0 用缺省，
 // 超上限收上限（LLM 面与控制台面同一缺省/上限）。
+//
+// # 读侧兼容旧存档（textx#160）
+//
+// 名字净化走 readName：只守 pathx.IsSafeFileName（拒分隔符/点段/盘符/绝对路径），
+// 不要求写侧字符集 `[A-Za-z0-9._-]`——v0.16.x 及以前已落盘的 CJK/带空格名存档
+// （如「日志-2026.txt」「archive.log 备份」）仍可读回；写侧 Save/ValidateName 不变。
 //
 // # 页边界不切坏字符（issue #199）
 //
@@ -392,6 +426,9 @@ const (
 
 // Prune 写侧清理（best-effort，清理失败不影响本次存档）：keepNewest 数护栏（≤0=不按数）
 // + ttl 按龄（0=不按龄）——「按龄清理」挂账的执行体；无后台任务纪律不变（写侧顺手清）。
+//
+// 对会话目录内所有普通文件一视同仁（不区分是否为旧版落盘的非字符集名存档，
+// textx#160：这类旧存档最终由此自然清走；读侧另做只读兼容，见 readName）。
 func Prune(dir string, keepNewest int, ttl time.Duration) {
 	ents, err := os.ReadDir(dir)
 	if err != nil {

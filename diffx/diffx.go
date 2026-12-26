@@ -134,7 +134,10 @@ func isQuoted(p string) bool {
 	return len(p) >= 2 && strings.HasPrefix(p, `"`) && strings.HasSuffix(p, `"`)
 }
 
-// unquoteC 反转义 git quoted path 的 C 风格转义（\" \\ \t \n 与 \八进制）。
+// unquoteC 反转义 git quoted path 的 C 风格转义：git quote_two 的字母转义全集
+// `\a`(0x07) `\b`(0x08) `\n` `\r` `\t` `\v`(0x0B) `\f`(0x0C) `\"` `\\` 与
+// `\八进制`（textx#154：此前缺 \a \b \f \v \r，控制字符文件名落进 default 分支
+// 被保留成字面「反斜杠+字母」，与真实仓库路径不相等 ⇒ 下游按路径查 map 静默落空）。
 // 无法识别的转义序列原样保留（保守——路径宁可带残渣不可静默丢字符）。
 func unquoteC(s string) string {
 	var b strings.Builder
@@ -146,10 +149,20 @@ func unquoteC(s string) string {
 		}
 		i++
 		switch s[i] {
+		case 'a':
+			b.WriteByte('\a') // 0x07 BEL
+		case 'b':
+			b.WriteByte('\b') // 0x08 BS
+		case 'f':
+			b.WriteByte('\f') // 0x0C FF
 		case 'n':
 			b.WriteByte('\n')
+		case 'r':
+			b.WriteByte('\r')
 		case 't':
 			b.WriteByte('\t')
+		case 'v':
+			b.WriteByte('\v') // 0x0B VT
 		case '"', '\\':
 			b.WriteByte(s[i])
 		default:

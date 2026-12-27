@@ -3,6 +3,7 @@ package budget
 import (
 	"context"
 	"fmt"
+	"reflect"
 
 	"github.com/oekit/pkg/errors"
 )
@@ -159,7 +160,7 @@ func (r Result) SnapshotDelta() int {
 // 生成摘要与落盘是能力，所以归宿主（Summarizer / Archive）。本函数里没有任何
 // 模型调用与文件操作，这正是本包存在的意义。
 func Apply(ctx context.Context, p Plan, leading, tail []Item, arc Archive, sum Summarizer) (Result, error) {
-	if arc == nil || sum == nil {
+	if isNilValue(arc) || isNilValue(sum) {
 		return Result{}, ErrNotWired
 	}
 	if p.SummarizeItems <= 0 {
@@ -195,6 +196,21 @@ func Apply(ctx context.Context, p Plan, leading, tail []Item, arc Archive, sum S
 		Locator:            loc,
 		GrossRemovedTokens: grossRemovedTokens(leading, p.GrossRemovedTokens),
 	}, nil
+}
+
+// isNilValue 接口值的 nil 判定（含包装在接口里的 typed-nil 指针）：只判
+// arc == nil / sum == nil 会放行 typed-nil，随后在 nil 接收者的 Archive /
+// Summarize 方法上解引用 panic。typed-nil 与未装配同口径（ErrNotWired）。
+func isNilValue(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Interface, reflect.Func:
+		return rv.IsNil()
+	}
+	return false
 }
 
 // grossRemovedTokens 实际删除量的取值：逐条 Tokens 之和优先，计划估算兜底。

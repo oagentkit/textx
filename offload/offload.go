@@ -49,6 +49,8 @@
 package offload
 
 import (
+	"reflect"
+	"strings"
 	"sync"
 
 	"github.com/oekit/pkg/encoding"
@@ -267,8 +269,15 @@ func Apply(req Request) Report {
 func applyOne(it *Item, b Blob, req Request, fresh map[string]struct{}) (storedNow bool) {
 	it.Hash = encoding.Sha256Hex(b.Data)
 
+	// Ext 未给时按 Blob.Ext 的文档契约用 ExtForMimeType 推导（单源；未知类型
+	// 回落 FallbackExt）。此前直接把空 Ext 交给 StorePath ⇒ ErrBadExt，
+	// 「按文档只填 MimeType」的调用方整批条目不外置。
+	ext := b.Ext
+	if strings.TrimSpace(ext) == "" {
+		ext = ExtForMimeType(b.MimeType)
+	}
 	// 键推导内含扩展名净化：一次调用即完成「校验 + 推导」，避免两处判据漂移。
-	rel, err := StorePath(it.Hash, b.Ext)
+	rel, err := StorePath(it.Hash, ext)
 	if err != nil {
 		it.Reason = err.Error()
 		return false
@@ -291,7 +300,7 @@ func applyOne(it *Item, b Blob, req Request, fresh map[string]struct{}) (storedN
 		return false
 	}
 
-	if req.Store == nil {
+	if isNilStore(req.Store) {
 		it.Reason = ErrNoStore.Error()
 		return false
 	}
@@ -307,6 +316,21 @@ func applyOne(it *Item, b Blob, req Request, fresh map[string]struct{}) (storedN
 	it.Offloaded = true
 	// Replaced 恒为 false：首次见到必须让模型看到本体。
 	return true
+}
+
+// isNilStore 报告落盘面是否为 nil 或 typed-nil（接口非 nil、持有 nil 指针）。
+// 只判 req.Store == nil 会放行 typed-nil，随后 Store.Put 在 nil 接收者上
+// 解引用 panic；typed-nil 与未装配同口径（ErrNoStore，条目保持内联）。
+func isNilStore(s Store) bool {
+	if s == nil {
+		return true
+	}
+	rv := reflect.ValueOf(s)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Interface, reflect.Func:
+		return rv.IsNil()
+	}
+	return false
 }
 
 // TruncatedHash 取占位文本里暴露的摘要前缀。

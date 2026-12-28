@@ -2,6 +2,74 @@
 
 > 本文件由 `matrix-tools/scripts/gen_changelogs.py` 从 git 历史生成，按 tag 切段、取每段内的 conventional commit 渲染。
 
+## [v0.18.0] — 2026-12-28
+
+### 修复(codeintel)：Definitions/PolyDefinitions 返回快照，防调用方改写污染索引
+
+两处直接返回内部 map 的切片值，调用方对只读查询返回值原地改写即改写索引
+内部状态，此后 References/TouchedByLines 等查询输出被静默污染（textx#171）。
+- Definitions / PolyDefinitions 改为返回 slices.Clone 拷贝；未命中仍返回 nil
+- godoc 补快照口径
+- 新增 issue171_test.go：改写返回值后索引与 TouchedByLines 不受影响
+Closes #171
+
+### 修复(budget,offload)：typed-nil 注入面收口 + Blob.Ext 空缺按文档推导
+
+- budget.Apply 的 Archive/Summarizer 与 offload 的 Request.Store 只判接口 == nil：
+  补 isNilValue/isNilStore，typed-nil 与未装配同口径（ErrNotWired / Reason=ErrNoStore），
+  不再在 nil 接收者方法上 panic（#164）。
+- offload Blob.Ext 为空/空白时按 Blob.Ext 文档用 ExtForMimeType(MimeType) 推导
+  （未知回落 FallbackExt）——此前直接 StorePath("") 得 ErrBadExt，只填 MimeType
+  的调用方整批不外置（#165）。
+Closes #164
+Closes #165
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/pkg v0.93.2
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oekit/pkg` | `v0.93.1` | `v0.93.2` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG **条目**（版本段由发版的 `prewrite` 生成；本仓已有待发版段时，同 PR 会把它重刷到含本次提交——见 PR 正文「待发版段」一节）。
+无站点生成物（该仓不需要）
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/pkg v0.93.1
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oekit/pkg` | `v0.93.0` | `v0.93.1` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG **条目**（版本段由发版的 `prewrite` 生成；本仓已有待发版段时，同 PR 会把它重刷到含本次提交——见 PR 正文「待发版段」一节）。
+无站点生成物（该仓不需要）
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/pkg v0.93.0
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oekit/pkg` | `v0.92.0` | `v0.93.0` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG **条目**（版本段由发版的 `prewrite` 生成；本仓已有待发版段时，同 PR 会把它重刷到含本次提交——见 PR 正文「待发版段」一节）。
+无站点生成物（该仓不需要）
+
+
 ## [v0.17.1] — 2026-12-27
 
 ### 修复(spill)：读侧兼容旧版落盘的非 ASCII 名存档（#160）

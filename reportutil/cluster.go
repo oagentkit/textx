@@ -15,24 +15,51 @@ import (
 	"encoding/hex"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Fingerprint 精确指纹：规范化评论文本哈希 + file（SHA256 前 16 字节 hex）。
 // 行号不入指纹；同一指纹跨轮次即「同一问题」。常用作 Aggregate 的签名通道。
+// 规范化保留承载语义的比较/逻辑运算符（> vs >=、== vs !=、&& vs || 等，见
+// NormalizeComment）——仅差一个语义载体符号的评语不会折叠成同一指纹。
 func Fingerprint(file, comment string) string {
 	sum := sha256.Sum256([]byte(file + "\x1f" + NormalizeComment(comment)))
 	return hex.EncodeToString(sum[:16])
 }
 
-// NormalizeComment 规范化：全小写、去所有空白与标点/符号差异。
+// NormalizeComment 规范化：全小写、去所有空白与标点/符号差异，
+// 但**比较/逻辑运算符等语义载体保留进产物**（textx#170）。
+//
+// 无差别剥除标点/符号会把语义不同甚至相反的评语折叠成同一指纹：
+//   - 多字符运算符原样保留：== != >= <= && ||
+//   - 单字符比较运算符保留：> <（剥掉会让 "应使用 >" 与 "应使用 >=" 同形）
+//   - 紧贴数字的正负号保留：+1 / -1（其余位置的 +/- 照旧剥除）
+//
+// 其余标点/符号/空白维持剥除："未处理错误返回值！" 与 "未处理错误返回值" 仍同形。
 func NormalizeComment(s string) string {
+	s = strings.ToLower(s)
 	var b strings.Builder
 	b.Grow(len(s))
-	for _, r := range strings.ToLower(s) {
-		if unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r) {
+	for i := 0; i < len(s); {
+		if i+1 < len(s) {
+			switch s[i : i+2] {
+			case "==", "!=", ">=", "<=", "&&", "||":
+				b.WriteString(s[i : i+2])
+				i += 2
+				continue
+			}
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		isSignedDigit := (r == '+' || r == '-') && i+size < len(s) && s[i+size] >= '0' && s[i+size] <= '9'
+		if r == '>' || r == '<' || isSignedDigit {
+			b.WriteRune(r)
+			i += size
 			continue
 		}
-		b.WriteRune(r)
+		if !unicode.IsSpace(r) && !unicode.IsPunct(r) && !unicode.IsSymbol(r) {
+			b.WriteRune(r)
+		}
+		i += size
 	}
 	return b.String()
 }

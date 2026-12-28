@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/oagentkit/textx/textutil"
@@ -187,11 +188,14 @@ func scanShell(text, lang string) []PolySymbol {
 
 // PolyDefinitions 按名查非 Go 符号（大小写不敏感；Go 侧命中优先——同名冲突
 // 时 Go 索引是权威）。
+//
+// 返回**快照**（防御性拷贝 slices.Clone，textx#171）：调用方就地改返回值不会
+// 改写索引内部表。未命中返回 nil。
 func (x *Index) PolyDefinitions(name string) []PolySymbol {
 	if x == nil {
 		return nil
 	}
-	return x.poly[strings.ToLower(name)]
+	return slices.Clone(x.poly[strings.ToLower(name)])
 }
 
 // GoCallers 按名查调用形态出现位置（pkg.F( 与 F( 两种形态，定义行不计；

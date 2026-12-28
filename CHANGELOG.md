@@ -13,6 +13,17 @@
 - 新增 issue171_test.go：改写返回值后索引与 TouchedByLines 不受影响
 Closes #171
 
+### 修复(reportutil)：Fingerprint 规范化保留语义载体运算符
+
+NormalizeComment 无差别剥除全部标点/符号，把仅差一个语义载体符号的评语
+对（> vs >=、== vs !=、&& vs ||、+1 vs -1）折叠成同一指纹——语义相反
+的问题被判成同一问题（textx#170）。
+- 多字符运算符 == != >= <= && || 原样保留进规范化产物
+- 单字符比较运算符 > < 保留；紧贴数字的正负号（+1/-1）保留
+- 其余标点/符号/空白维持剥除，既有「标点不敏感」契约不回退
+- 新增 issue170_test.go：五组语义最小对归一与指纹均不同 + 标点不敏感对照
+Closes #170
+
 ### 修复(budget,offload)：typed-nil 注入面收口 + Blob.Ext 空缺按文档推导
 
 - budget.Apply 的 Archive/Summarizer 与 offload 的 Request.Store 只判接口 == nil：

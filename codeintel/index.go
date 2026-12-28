@@ -274,11 +274,15 @@ func (x *Index) collectDefs(fset *token.FileSet, af *ast.File, src []byte, rel s
 }
 
 // Definitions 按名查定义（大小写不敏感，词法索引惯例）。
+//
+// 返回**快照**（防御性拷贝 slices.Clone，textx#171）：调用方对返回值就地改写
+// （排序、截断、改字段）不会污染索引内部表；Index 的只读/并发安全契约由此
+// 对返回值同样成立。未命中返回 nil。
 func (x *Index) Definitions(name string) []Symbol {
 	if x == nil {
 		return nil
 	}
-	return x.defs[strings.ToLower(name)]
+	return slices.Clone(x.defs[strings.ToLower(name)])
 }
 
 // References 查标识符出现位置（精确大小写——Go 标识符大小写敏感）。

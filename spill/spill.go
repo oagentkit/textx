@@ -21,6 +21,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -217,7 +218,7 @@ func resolve(root, sessionID, name string) (dir, p string, err error) {
 // 目录不存在时自动创建（MkdirAll）；同名文件覆盖写（O_TRUNC）。
 // 错误上下文带落盘路径（path=...），宿主可直接定位到出问题的那个文件。
 func Save(root, sessionID, name string, r io.Reader) (int64, error) {
-	if r == nil {
+	if isNilReader(r) {
 		return 0, errors.New("存档内容读入器为空")
 	}
 	dir, err := SessionDir(root, sessionID)
@@ -248,6 +249,23 @@ func Save(root, sessionID, name string, r io.Reader) (int64, error) {
 		return n, errors.Wrap(err, "存档写入失败", "path", p)
 	}
 	return n, nil
+}
+
+// isNilReader 报告读入器是否为 nil 或 typed-nil（接口非 nil、持有 nil 指针，
+// 如 (*bytes.Reader)(nil)），textx#178。只判 r == nil 会放行 typed-nil：
+// 建目录建文件成功后 io.Copy 在读取点 nil 解引用 panic，调用方拿到进程级
+// panic 而非显式报错，盘上还留下已建的会话目录与空文件。typed-nil 与未装配
+// （无类型 nil）同口径返回「存档内容读入器为空」，守卫在任何落盘动作之前。
+func isNilReader(r io.Reader) bool {
+	if r == nil {
+		return true
+	}
+	rv := reflect.ValueOf(r)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Interface, reflect.Func:
+		return rv.IsNil()
+	}
+	return false
 }
 
 // List 会话存档清单（mtime 降序，最新在前）。

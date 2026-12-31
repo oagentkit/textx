@@ -11,9 +11,11 @@
 // b/ 侧前缀，diff.noprefix 配置用户常见）、CRLF 残留剥除，三形态统一收口在
 // headerPath。DiffPath 的识别止于首个 @@（hunk 体内容行不参与——正文
 // `++ b/foo` 加行后即 `+++ b/foo` 的歧义形态在单块路径提取上根除）；
-// HunkLines 刻意保持宽松逐行识别（兼容无 diff --git 分隔的拼接/截断形态
-// ——真实消费方送来的常是这种），残留歧义（hunk 体中恰为完整 `+++ b/x`
-// 形态的内容行会被当新文件头）作为宽松模式的有意取舍在此声明。
+// HunkLines 同样状态机化（textx#183）：按 @@ 头声明的行数消费 hunk 体内容行，
+// 体内 `--- …`/`+++ …` 内容行（删除 `-- ` 注释、新增 `++ ` 开头行）不再被当
+// 文件头。行计数耗尽或不可用时回退宽松识别（兼容无 diff --git 分隔的拼接/
+// 截断形态——真实消费方送来的常是这种），此时仅当 `---`/`+++` 行后紧跟结构性
+// 行（@@ 头 / diff --git / 文本结束）才按文件头处理（textx#31 的截断头形态）。
 package diffx
 
 import (
@@ -194,64 +196,125 @@ func stripTab(p string) string {
 }
 
 // hunkRe unified diff hunk 头：@@ -oldStart,oldLines +newStart,newLines @@。
-var hunkRe = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
+// 捕获组：1=oldStart 2=oldLines 3=newStart 4=newLines（行数可缺省，缺省为 1）。
+var hunkRe = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
+
+// hunkCount 解析 hunk 头里的行数字段；缺省（`,N` 整个省略）为 1。越界返回 error。
+func hunkCount(s string) (int, error) {
+	if s == "" {
+		return 1, nil
+	}
+	return strconv.Atoi(s)
+}
+
+// structuralLine 报告 line 是否是 diff 的结构性行（hunk 头 / 下一文件块起点）：
+// 真正的文件头只会紧挨着结构性行或文本结束，hunk 体内容行之后跟的是普通行。
+func structuralLine(line string) bool {
+	return strings.HasPrefix(line, "@@") || strings.HasPrefix(line, "diff --git ")
+}
+
+// headerAt 报告 lines[i] 是否应按文件头（`--- `/`+++ `）处理（仅在 hunk 体行数
+// 未耗尽时用于区分内容行与截断/拼接的文件头，textx#183 / #31）：行本身是头形态，
+// 且紧随其后（`---` 与 `+++` 成对时看 `+++` 之后）是结构性行或文本结束。
+func headerAt(lines []string, i int) bool {
+	line := lines[i]
+	_, isMinus := headerPath(line, "--- ")
+	_, isPlus := headerPath(line, "+++ ")
+	if !isMinus && !isPlus {
+		return false
+	}
+	next := i + 1
+	if next >= len(lines) || structuralLine(lines[next]) {
+		return true
+	}
+	return isMinus && strings.HasPrefix(lines[next], "+++ ") &&
+		(next+1 >= len(lines) || structuralLine(lines[next+1]))
+}
 
 // LineRange 新文件侧行区间（闭区间）；[2]int 别名——嵌入方既有签名零改动。
 type LineRange = [2]int
 
 // HunkLines 从 diff 文本提取每个文件的新行区间（闭区间 [start,end]）。
 // 纯删除块（新增行数 0）不计；@@ 行前的 +++ 头决定归属文件。
-// v0.12.0 状态机化：文件头只在头区识别，hunk 体的内容行不干扰归属。
+//
+// 状态机（textx#183）：解析 `@@ -o[,n] +s[,m] @@` 时记录 hunk 体剩余内容行数
+// （旧侧 + 新侧），处于 hunk 体内时只消费内容行，不把 `--- `/`+++ ` 当文件头
+// ——删除行内容以 `-- ` 开头（diff 行 `--- …`，如 SQL/Lua 注释）或新增行内容
+// 以 `++ ` 开头（diff 行 `+++ …`）时，后续 hunk 的归属既不被清零也不被改写成
+// 伪造路径。`@@` 行始终识别，`diff --git ` 行始终重置归属。
+//
+// 头区（hunk 体之外）、行计数耗尽或不可用（越界/损坏）时按宽松规则识别文件头：
+// 仅当 `--- `/`+++ ` 行后紧跟结构性行（`@@` / `diff --git` / 文本结束；`---`
+// 与 `+++` 成对时看 `+++` 之后）才认定——兼容无 diff --git 分隔的拼接与截断
+// 形态（textx#31），同时挡住内容行歧义。hunk 体的 `\ No newline at end of
+// file` 标记行不占行数。
 func HunkLines(diffText string) map[string][]LineRange {
 	out := map[string][]LineRange{}
 	curFile := ""
-	for _, line := range strings.Split(diffText, "\n") {
+	inHunk := false // 是否处于某个 hunk 体（行计数未耗尽）
+	remain := 0     // hunk 体剩余内容行数（旧侧 + 新侧）
+	lines := strings.Split(diffText, "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(line, "diff --git ") {
+			curFile, inHunk, remain = "", false, 0
+			continue
+		}
 		if strings.HasPrefix(line, "@@") {
 			m := hunkRe.FindStringSubmatch(line)
-			if m == nil || curFile == "" {
+			if m == nil {
+				inHunk, remain = false, 0
 				continue
 			}
-			start, err1 := strconv.Atoi(m[1])
-			cnt := 1
-			if m[2] != "" {
-				var err2 error
-				cnt, err2 = strconv.Atoi(m[2])
-				if err2 != nil {
-					// 越界（`@@ -1,1 +1,99999999999999999999 @@`）时 Atoi 返回
-					// (MaxInt, ErrRange)：丢掉 error 会让下面的加法整数下溢成
-					// end < start 的负区间，下游按区间取行取错/取空（textx#32）。
-					// 损坏/恶意 diff 即可触发，故整块跳过——宁缺不错。
-					continue
-				}
+			oldCnt, errOld := hunkCount(m[2])
+			newCnt, errNew := hunkCount(m[4])
+			if errOld != nil || errNew != nil || oldCnt < 0 || newCnt < 0 ||
+				oldCnt > math.MaxInt-newCnt {
+				// 行数越界/损坏（`@@ -1,1 +1,99999999999999999999 @@` 等）：
+				// 状态机不可用，回退宽松识别，区间照旧跳过（textx#32）。
+				inHunk, remain = false, 0
+			} else {
+				remain = oldCnt + newCnt
+				inHunk = remain > 0
 			}
-			if err1 != nil || cnt <= 0 {
-				continue // 纯删除块：新文件侧无行
+			if curFile == "" || errNew != nil || newCnt <= 0 {
+				continue // 无归属文件 / 越界跳过（textx#32）/ 纯删除块：新文件侧无行
 			}
-			// 两个加数各自合法也可能在加法处溢出：start 与 cnt 都在 int 范围内
-			// 时，start+cnt-1 仍可能越过 MaxInt。判据写成减法避免自己溢出。
-			if cnt-1 > math.MaxInt-start {
+			start, err1 := strconv.Atoi(m[3])
+			if err1 != nil {
+				continue
+			}
+			// 两个加数各自合法也可能在加法处溢出：start 与 newCnt 都在 int 范围
+			// 内时，start+newCnt-1 仍可能越过 MaxInt。判据写成减法避免自己溢出。
+			if newCnt-1 > math.MaxInt-start {
 				continue // 区间越出 int：同样是「取错行」，一并跳过
 			}
-			out[curFile] = append(out[curFile], LineRange{start, start + cnt - 1})
+			out[curFile] = append(out[curFile], LineRange{start, start + newCnt - 1})
 			continue
 		}
-		// 宽松识别（见包注释的取舍声明）：+++ / --- / diff --git 行在任意位置
-		// 都重置文件归属——兼容无分隔拼接与截断形态
-		if strings.HasPrefix(line, "diff --git ") {
-			curFile = ""
+		if inHunk && !headerAt(lines, i) {
+			// hunk 体内容行：只消费行数，不参与文件头识别（textx#183）。`\ `
+			// 开头的是 `\ No newline at end of file` 标记，不占 hunk 头声明的行数。
+			if !strings.HasPrefix(line, `\`) {
+				remain--
+				if remain <= 0 {
+					inHunk = false
+				}
+			}
 			continue
 		}
-		// `--- ` 头同样重置归属（textx#31）：包注释声明「+++ / --- / diff --git
-		// 行在任意位置都重置文件归属」，但实现一直只看 diff --git 与 +++。
-		// 截断/拼接形态下某块只剩 `--- a/other.go` 头（`+++` 被截掉）时，
-		// 其后的 hunk 会归属到**上一个文件**——消费方按行区间注入/定位就打错
-		// 文件。与声明对齐：hunk 归属只认 `+++`，`---` 只负责把归属清空。
+		// 头区 / 行计数耗尽 / 截断拼接回退：识别文件头。
+		// `--- ` 头重置归属（textx#31）：截断/拼接形态下某块只剩 `--- a/other.go`
+		// 头（`+++` 被截掉）时，其后的 hunk 不得归属到**上一个文件**。hunk 归属
+		// 只认 `+++`，`---` 只负责把归属清空。
 		if _, ok := headerPath(line, "--- "); ok {
-			curFile = ""
+			curFile, inHunk, remain = "", false, 0
 			continue
 		}
-		if p, ok := headerPath(line, "+++ "); ok && p != "/dev/null" {
-			curFile = p
+		if p, ok := headerPath(line, "+++ "); ok {
+			inHunk, remain = false, 0
+			if p != "/dev/null" {
+				curFile = p
+			}
 		}
 	}
 	return out
